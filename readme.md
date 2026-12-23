@@ -9,9 +9,9 @@
 まず、以下の構成でURLを作り、ブラウザで開いてください。<CLIENT_ID> と <REDIRECT_URI>（http://localhost でOK）は、先ほど作成したOAuthクライアントIDのものです。
 
 # クライアントIDなどを使って以下のURLを生成（手動でブラウザに貼り付け）
-''' text
+’’’ text
 https://accounts.google.com/o/oauth2/v2/auth?client_id=<YOUR_CLIENT_ID>&response_type=code&scope=https://www.googleapis.com/auth/script.projects&redirect_uri=http://localhost&access_type=offline&prompt=consent
-'''
+’’’
 
 2. 認証コードのキャッチ
 ブラウザで承認ボタンを押すと、リダイレクト先（http://localhost/?code=...）にURLが飛びますよね？
