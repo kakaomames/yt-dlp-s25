@@ -9,6 +9,7 @@ import urllib.request
 import uuid
 from datetime import datetime
 from pathlib import Path
+import shutil
 from flask import Blueprint, Flask, jsonify, request, send_file
 
 app = Flask(__name__)
@@ -133,6 +134,7 @@ def download_file():
     return send_file(target, as_attachment=True)
 
 
+
 @asc_emcc_bp.route("/ASC", methods=["GET"])
 def run_asc():
     option = request.args.get("op")
@@ -202,14 +204,23 @@ def run_asc():
                 "stderr": proc.stderr,
             }), 500
 
+        zip_base = (DL_DIR / out_name).resolve()
+        zip_path = Path(shutil.make_archive(str(zip_base), "zip", root_dir=str(out_dir)))
+        if DL_DIR not in zip_path.parents:
+            return jsonify({"error": "forbidden zip path"}), 403
+
+        zip_key = f"{out_name}.zip"
+        log_event(f"[LOG] SUCCESS [/ASC]: zipped -> {zip_path}")
         return jsonify({
-            "result": out_name,
-            out_name: out_dir.as_posix(),
+            "result": zip_key,
+            zip_key: zip_path.as_posix(),
+            "dir": out_dir.as_posix(),
             "stdout": proc.stdout,
         }), 200
     except Exception as e:
         log_event(f"[LOG] ERROR [/ASC]: {str(e)}")
         return jsonify({"error": "ASC execution failed", "details": str(e)}), 500
+
 
 
 @asc_emcc_bp.route("/emcc", methods=["GET"])
