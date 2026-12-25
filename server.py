@@ -11,10 +11,11 @@ from pathlib import Path
 
 
 app = Flask(__name__)
+
+asc_emcc_bp = Blueprint("asc_emcc", __name__)
 app.register_blueprint(asc_emcc_bp)
 
 
-asc_emcc_bp = Blueprint("asc_emcc", __name__)
 
 ASC_BIN = os.environ.get("ASC_BIN", "AssetStudioModCLI")
 EMCC_BIN = os.environ.get("EMCC_BIN", "emcc")
