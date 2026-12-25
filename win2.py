@@ -16,6 +16,7 @@ LOCAL_FILES = {
     "syp.sh": "syp.sh",
     "syp.py": "syp.py",
     "win2.py": "win2.py",
+    "server.py": "server.py",
     "log2.json": "log2.json",
 }
 TUNNEL_LOG = "tunnel_output.log"
