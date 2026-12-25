@@ -48,7 +48,7 @@ def run_asc():
     effective_op = option if option else ASC_HELP_OPT
 
     args = shlex.split(effective_op)
-    cmd = [ASC_BIN] + args
+    cmd = ASC_BIN + args
     print(f"[LOG] ACTION [/ASC]: op={option} (help={is_help}) -> cmd={cmd}")
 
     try:
