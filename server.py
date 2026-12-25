@@ -3,9 +3,28 @@ import subprocess
 import json
 import glob
 import uuid
-from flask import Flask, request, jsonify, send_file
+import shlex
+from flask import Flask, Blueprint, request, jsonify, send_file
+import json
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
 
 app = Flask(__name__)
+
+
+asc_emcc_bp = Blueprint("asc_emcc", __name__)
+
+ASC_BIN = os.environ.get("ASC_BIN", "AssetStudioModCLI")
+EMCC_BIN = os.environ.get("EMCC_BIN", "emcc")
+ASC_HELP_OPT = os.environ.get("ASC_HELP_OPT", "--help")
+EMCC_HELP_OPT = os.environ.get("EMCC_HELP_OPT", "--help")
+
+
+
+
+
 
 # 一時ファイルを格納するディレクトリ（なければ作成）
 TMP_DIR = "download_tasks"
@@ -18,6 +37,63 @@ def get_task_paths(task_id):
     video_path = os.path.join(TMP_DIR, f"{safe_id}.mp4")
     log_path = os.path.join(TMP_DIR, f"{safe_id}.log")
     return video_path, log_path
+
+
+
+@asc_emcc_bp.route("/ASC", methods=["GET"])
+def run_asc():
+    option = request.args.get("op")
+    is_help = not option
+    effective_op = option if option else ASC_HELP_OPT
+
+    args = shlex.split(effective_op)
+    cmd = [ASC_BIN] + args
+    print(f"[LOG] ACTION [/ASC]: op={option} (help={is_help}) -> cmd={cmd}")
+
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        print(f"[LOG] RESULT [/ASC]: returncode={proc.returncode}")
+        return jsonify({
+            "route": "/ASC",
+            "op": option,
+            "help_fallback": is_help,
+            "cmd": cmd,
+            "returncode": proc.returncode,
+            "stdout": proc.stdout,
+            "stderr": proc.stderr,
+        }), (200 if proc.returncode == 0 else 500)
+    except Exception as e:
+        print(f"[LOG] ERROR [/ASC]: {str(e)}")
+        return jsonify({"error": "ASC execution failed", "details": str(e)}), 500
+
+
+@asc_emcc_bp.route("/emcc", methods=["GET"])
+def run_emcc():
+    option = request.args.get("op")
+    is_help = not option
+    effective_op = option if option else EMCC_HELP_OPT
+
+    args = shlex.split(effective_op)
+    cmd = [EMCC_BIN] + args
+    print(f"[LOG] ACTION [/emcc]: op={option} (help={is_help}) -> cmd={cmd}")
+
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        print(f"[LOG] RESULT [/emcc]: returncode={proc.returncode}")
+        return jsonify({
+            "route": "/emcc",
+            "op": option,
+            "help_fallback": is_help,
+            "cmd": cmd,
+            "returncode": proc.returncode,
+            "stdout": proc.stdout,
+            "stderr": proc.stderr,
+        }), (200 if proc.returncode == 0 else 500)
+    except Exception as e:
+        print(f"[LOG] ERROR [/emcc]: {str(e)}")
+        return jsonify({"error": "emcc execution failed", "details": str(e)}), 500
+
+
 
 # ========================================================
 # ⚔️ ルート1: /json （情報高速返送モード）
@@ -207,13 +283,56 @@ def remove_all_files():
     }), 200
 
 
+BASE = Path(__file__).resolve().parent
+LOG_PATH = BASE / "flask_tunnel.log"
+
+def log_event(msg: str) -> None:
+    line = f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} | {msg}"
+    with LOG_PATH.open("a", encoding="utf-8") as f:
+        f.write(line + "\n")
+    print(line, flush=True)
+
+@app.get("/health")
+def health():
+    log_event("GET /health")
+    return jsonify({"status": "ok", "node": "lenovo"})
+
+@app.get("/obj")
+def obj_file():
+    target = BASE / "cube.obj"
+    if not target.exists():
+        log_event("GET /obj -> 404")
+        return jsonify({"error": "cube.obj not found"}), 404
+    log_event("GET /obj -> 200")
+    return send_file(target, as_attachment=True)
+
+@app.post("/ask")
+def ask():
+    data = request.get_json(force=True) or {}
+    prompt = data.get("prompt", "Say hello in one line.")
+    model = data.get("model", "qwen2.5-coder:3b")
+    payload = json.dumps({"model": model, "prompt": prompt, "stream": False}).encode("utf-8")
+    req = urllib.request.Request(
+        "http://127.0.0.1:11434/api/generate",
+        data=payload,
+        headers={"Content-Type": "application/json; charset=utf-8"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        raw = json.loads(resp.read().decode("utf-8"))
+    log_event(f"POST /ask model={model} eval_count={raw.get('eval_count')}")
+    return jsonify({"model": model, "response": raw.get("response", "")})
+
+
+
+
 if __name__ == '__main__':
     print("[LOG] SYSTEM: ========================================================")
     print("[LOG] SYSTEM: Gemini programming隊特製 『UUIDタスク管理＆無条件爆破』プロキシ 起動")
-    print("[LOG] SYSTEM: 🗺️  /json             -> 動画情報取得")
-    print("[LOG] SYSTEM: 🗺️  /video?url=...   -> 新規タスクID発行＆DL開始")
-    print("[LOG] SYSTEM: 🗺️  /video?id=UUID   -> 指定タスクのログ中継 (ポーリング先)")
-    print("[LOG] SYSTEM: 🗺️  /watch?id=UUID   -> 指定タスクの動画ストリーミング")
-    print("[LOG] SYSTEM: 🗺️  /remove           -> 全タスクデータの完全無条件爆破")
+    print("[LOG] SYSTEM: *  /json             -> 動画情報取得")
+    print("[LOG] SYSTEM: *  /video?url=...   -> 新規タスクID発行＆DL開始")
+    print("[LOG] SYSTEM: *  /video?id=UUID   -> 指定タスクのログ中継 (ポーリング先)")
+    print("[LOG] SYSTEM: *  /watch?id=UUID   -> 指定タスクの動画ストリーミング")
+    print("[LOG] SYSTEM: *  /remove           -> 全タスクデータの完全無条件爆破")
     print("[LOG] SYSTEM: ========================================================")
     app.run(host='0.0.0.0', port=9080)
