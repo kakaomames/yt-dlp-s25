@@ -13,7 +13,7 @@ from pathlib import Path
 app = Flask(__name__)
 
 asc_emcc_bp = Blueprint("asc_emcc", __name__)
-app.register_blueprint(asc_emcc_bp)
+
 
 
 
@@ -326,6 +326,7 @@ def ask():
 
 
 
+app.register_blueprint(asc_emcc_bp)
 
 if __name__ == '__main__':
     print("[LOG] SYSTEM: ========================================================")
