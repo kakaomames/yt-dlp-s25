@@ -136,25 +136,77 @@ def download_file():
 @asc_emcc_bp.route("/ASC", methods=["GET"])
 def run_asc():
     option = request.args.get("op")
-    is_help = not option
-    effective_op = option if option else ASC_HELP_OPT
+    if not option:
+        cmd = [ASC_BIN, ASC_HELP_OPT]
+        log_event(f"[LOG] ACTION [/ASC]: help -> cmd={cmd}")
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            log_event(f"[LOG] RESULT [/ASC]: returncode={proc.returncode}")
+            return jsonify({
+                "route": "/ASC",
+                "op": None,
+                "help_fallback": True,
+                "cmd": cmd,
+                "returncode": proc.returncode,
+                "stdout": proc.stdout,
+                "stderr": proc.stderr,
+            }), (200 if proc.returncode == 0 else 500)
+        except Exception as e:
+            log_event(f"[LOG] ERROR [/ASC]: {str(e)}")
+            return jsonify({"error": "ASC execution failed", "details": str(e)}), 500
 
-    args = shlex.split(effective_op, posix=False)
-    cmd = [ASC_BIN] + args
-    log_event(f"[LOG] ACTION [/ASC]: op={option} (help={is_help}) -> cmd={cmd}")
+    tokens = shlex.split(option, posix=False)
+    raw_hash = tokens[0].strip('"').strip("'")
+    if not re.fullmatch(r"[0-9a-fA-F]{8,64}", raw_hash):
+        return jsonify({"error": "invalid hash token", "op": option}), 400
+
+    digest = raw_hash.lower()
+    index = load_index()
+    meta = index.get(digest)
+    if not meta:
+        return jsonify({"error": "hash not found in up", "hash": digest}), 404
+
+    input_path = (UP_DIR / meta["stored_name"]).resolve()
+    if not input_path.is_file():
+        return jsonify({"error": "stored file missing", "hash": digest}), 404
+
+    out_name = f"asc_{digest[:12]}"
+    extra_args: list[str] = []
+    i = 1
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in ("-o", "--output") and i + 1 < len(tokens):
+            out_name = os.path.basename(tokens[i + 1].strip('"').strip("'")) or out_name
+            i += 2
+            continue
+        extra_args.append(tok)
+        i += 1
+
+    out_dir = (DL_DIR / out_name).resolve()
+    if DL_DIR not in out_dir.parents and out_dir != DL_DIR:
+        return jsonify({"error": "forbidden output path"}), 403
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    cmd = [ASC_BIN, str(input_path), "-o", str(out_dir), *extra_args]
+    log_event(f"[LOG] ACTION [/ASC]: cmd={cmd}")
 
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         log_event(f"[LOG] RESULT [/ASC]: returncode={proc.returncode}")
+        if proc.returncode != 0:
+            log_event(f"[LOG] ERROR [/ASC]: stderr={proc.stderr}")
+            return jsonify({
+                "error": "ASC failed",
+                "returncode": proc.returncode,
+                "stdout": proc.stdout,
+                "stderr": proc.stderr,
+            }), 500
+
         return jsonify({
-            "route": "/ASC",
-            "op": option,
-            "help_fallback": is_help,
-            "cmd": cmd,
-            "returncode": proc.returncode,
+            "result": out_name,
+            out_name: out_dir.as_posix(),
             "stdout": proc.stdout,
-            "stderr": proc.stderr,
-        }), (200 if proc.returncode == 0 else 500)
+        }), 200
     except Exception as e:
         log_event(f"[LOG] ERROR [/ASC]: {str(e)}")
         return jsonify({"error": "ASC execution failed", "details": str(e)}), 500
