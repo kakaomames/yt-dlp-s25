@@ -223,104 +223,162 @@ def run_asc():
 
 
 
-@asc_emcc_bp.route("/emcc", methods=["GET"])
-def run_emcc():
-    option = request.args.get("op")
-    if not option:
-        cmd = [EMCC_BIN, EMCC_HELP_OPT]
-        log_event(f"[LOG] ACTION [/emcc]: help -> cmd={cmd}")
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-            log_event(f"[LOG] RESULT [/emcc]: returncode={proc.returncode}")
-            return jsonify({
-                "route": "/emcc",
-                "op": None,
-                "help_fallback": True,
-                "cmd": cmd,
-                "returncode": proc.returncode,
-                "stdout": proc.stdout,
-                "stderr": proc.stderr,
-            }), (200 if proc.returncode == 0 else 500)
-        except Exception as e:
-            log_event(f"[LOG] ERROR [/emcc]: {str(e)}")
-            return jsonify({"error": "emcc execution failed", "details": str(e)}), 500
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+from pathlib import Path
+from flask import Blueprint, jsonify, request
 
-    tokens = shlex.split(option, posix=False)
-    raw_hash = tokens[0].strip('"').strip("'")
-    if not re.fullmatch(r"[0-9a-fA-F]{8,64}", raw_hash):
-        return jsonify({"error": "invalid hash token", "op": option}), 400
+EMCC_JOBS: dict[str, dict] = {}
+EMCC_JOBS_LOCK = threading.Lock()
 
-    digest = raw_hash.lower()
-    index = load_index()
-    meta = index.get(digest)
-    if not meta:
-        return jsonify({"error": "hash not found in up", "hash": digest}), 404
 
-    input_path = (UP_DIR / meta["stored_name"]).resolve()
-    if not input_path.is_file():
-        return jsonify({"error": "stored file missing", "hash": digest}), 404
+def _set_job(job_id: str, **patch) -> dict:
+    with EMCC_JOBS_LOCK:
+        cur = EMCC_JOBS.get(job_id, {})
+        cur.update(patch)
+        EMCC_JOBS[job_id] = cur
+        return dict(cur)
 
-    out_name = "out.wasm"
-    extra_args: list[str] = []
-    i = 1
-    while i < len(tokens):
-        tok = tokens[i]
-        if tok == "-o" and i + 1 < len(tokens):
-            out_name = os.path.basename(tokens[i + 1].strip('"').strip("'")) or "out.wasm"
-            i += 2
-            continue
-        extra_args.append(tok)
-        i += 1
 
-    stem = Path(out_name).stem or "out"
-    bundle_name = f"{stem}_bundle"
-    out_dir = (DL_DIR / bundle_name).resolve()
-    if DL_DIR not in out_dir.parents and out_dir != DL_DIR:
-        return jsonify({"error": "forbidden output path"}), 403
-
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    target_out = (out_dir / out_name).resolve()
-    if out_dir not in target_out.parents:
-        return jsonify({"error": "forbidden target output path"}), 403
-
-    cmd = [EMCC_BIN, str(input_path), *extra_args, "-o", str(target_out)]
-    log_event(f"[LOG] ACTION [/emcc]: cmd={cmd}")
+def _run_emcc_job(job_id: str, option: str) -> None:
+    started = time.time()
+    _set_job(job_id, status="running", started_at=started)
+    log_event(f"[LOG] JOB [{job_id}]: status=running op={option}")
 
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-        log_event(f"[LOG] RESULT [/emcc]: returncode={proc.returncode}")
+        tokens = shlex.split(option, posix=False)
+        raw_hash = tokens[0].strip('"').strip("'")
+        if not re.fullmatch(r"[0-9a-fA-F]{8,64}", raw_hash):
+            _set_job(job_id, status="failed", error="invalid hash token", elapsed_sec=round(time.time() - started, 2))
+            log_event(f"[LOG] JOB [{job_id}]: status=failed reason=invalid_hash")
+            return
+
+        digest = raw_hash.lower()
+        index = load_index()
+        meta = index.get(digest)
+        if not meta:
+            _set_job(job_id, status="failed", error="hash not found in up", hash=digest, elapsed_sec=round(time.time() - started, 2))
+            log_event(f"[LOG] JOB [{job_id}]: status=failed reason=hash_not_found")
+            return
+
+        input_path = (UP_DIR / meta["stored_name"]).resolve()
+        if not input_path.is_file():
+            _set_job(job_id, status="failed", error="stored file missing", hash=digest, elapsed_sec=round(time.time() - started, 2))
+            log_event(f"[LOG] JOB [{job_id}]: status=failed reason=file_missing")
+            return
+
+        out_name = "out.wasm"
+        extra_args: list[str] = []
+        i = 1
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok == "-o" and i + 1 < len(tokens):
+                out_name = os.path.basename(tokens[i + 1].strip('"').strip("'")) or "out.wasm"
+                i += 2
+                continue
+            extra_args.append(tok)
+            i += 1
+
+        stem = Path(out_name).stem or "out"
+        bundle_name = f"{stem}_{job_id[:8]}_bundle"
+        out_dir = (DL_DIR / bundle_name).resolve()
+        if DL_DIR not in out_dir.parents and out_dir != DL_DIR:
+            _set_job(job_id, status="failed", error="forbidden output path", elapsed_sec=round(time.time() - started, 2))
+            return
+
+        if out_dir.exists():
+            shutil.rmtree(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        target_out = (out_dir / out_name).resolve()
+        if out_dir not in target_out.parents:
+            _set_job(job_id, status="failed", error="forbidden target output path", elapsed_sec=round(time.time() - started, 2))
+            return
+
+        cmd = [EMCC_BIN, str(input_path), *extra_args, "-o", str(target_out)]
+        log_event(f"[LOG] JOB [{job_id}]: cmd={cmd}")
+
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=900,
+        )
+        elapsed = round(time.time() - started, 2)
+        log_event(f"[LOG] JOB [{job_id}]: returncode={proc.returncode} elapsed_sec={elapsed}")
+
         if proc.returncode != 0:
-            log_event(f"[LOG] ERROR [/emcc]: stderr={proc.stderr}")
-            return jsonify({
-                "error": "emcc failed",
-                "returncode": proc.returncode,
-                "stdout": proc.stdout,
-                "stderr": proc.stderr,
-            }), 500
+            _set_job(
+                job_id,
+                status="failed",
+                returncode=proc.returncode,
+                stdout=proc.stdout,
+                stderr=proc.stderr,
+                elapsed_sec=elapsed,
+            )
+            log_event(f"[LOG] JOB [{job_id}]: status=failed stderr={proc.stderr}")
+            return
 
         zip_base = (DL_DIR / bundle_name).resolve()
         zip_path = Path(shutil.make_archive(str(zip_base), "zip", root_dir=str(out_dir)))
         if DL_DIR not in zip_path.parents:
-            return jsonify({"error": "forbidden zip path"}), 403
+            _set_job(job_id, status="failed", error="forbidden zip path", elapsed_sec=elapsed)
+            return
 
         zip_key = f"{bundle_name}.zip"
         artifacts = sorted(p.relative_to(out_dir).as_posix() for p in out_dir.rglob("*") if p.is_file())
-        log_event(f"[LOG] SUCCESS [/emcc]: zipped -> {zip_path} files={artifacts}")
-        return jsonify({
-            "result": zip_key,
-            zip_key: zip_path.as_posix(),
-            "dir": out_dir.as_posix(),
-            "files": artifacts,
-            "stdout": proc.stdout,
-            "stderr": proc.stderr,
-        }), 200
+        _set_job(
+            job_id,
+            status="done",
+            result=zip_key,
+            zip_path=zip_path.as_posix(),
+            dir=out_dir.as_posix(),
+            files=artifacts,
+            stdout=proc.stdout,
+            stderr=proc.stderr,
+            elapsed_sec=elapsed,
+        )
+        log_event(f"[LOG] JOB [{job_id}]: status=done zip={zip_path} elapsed_sec={elapsed}")
+    except subprocess.TimeoutExpired:
+        elapsed = round(time.time() - started, 2)
+        _set_job(job_id, status="failed", error="emcc timeout", elapsed_sec=elapsed)
+        log_event(f"[LOG] JOB [{job_id}]: status=failed reason=timeout elapsed_sec={elapsed}")
     except Exception as e:
-        log_event(f"[LOG] ERROR [/emcc]: {str(e)}")
-        return jsonify({"error": "emcc execution failed", "details": str(e)}), 500
+        elapsed = round(time.time() - started, 2)
+        _set_job(job_id, status="failed", error="emcc execution failed", details=str(e), elapsed_sec=elapsed)
+        log_event(f"[LOG] JOB [{job_id}]: status=failed err={e}")
 
+
+@asc_emcc_bp.route("/emcc/start", methods=["GET", "POST"])
+def start_emcc_job():
+    option = (request.args.get("op") or (request.get_json(silent=True) or {}).get("op") or "").strip()
+    if not option:
+        return jsonify({"error": "op is required"}), 400
+
+    job_id = uuid.uuid4().hex[:12]
+    job = _set_job(job_id, job_id=job_id, status="queued", op=option, created_at=time.time())
+    log_event(f"[LOG] JOB [{job_id}]: status=queued")
+
+    t = threading.Thread(target=_run_emcc_job, args=(job_id, option), daemon=True)
+    t.start()
+    return jsonify({"job_id": job_id, "status": job["status"]}), 202
+
+
+@asc_emcc_bp.route("/emcc/status/<job_id>", methods=["GET"])
+def get_emcc_job(job_id: str):
+    with EMCC_JOBS_LOCK:
+        job = EMCC_JOBS.get(job_id)
+    if not job:
+        return jsonify({"error": "job not found", "job_id": job_id}), 404
+    return jsonify(job), 200
 
 
 
