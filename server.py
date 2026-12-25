@@ -114,7 +114,7 @@ def get_video_json():
         # 1. yt-dlp で log.txt を生成
         print("[LOG] ACTION [/json]: yt-dlp プロセスを起動します。")
         with open("log.txt", "w") as f_log:
-            subprocess.run(["yt-dlp", "-j", video_url], stdout=f_log, check=True)
+            subprocess.run(["yt-dlp", "--remote-components", "ejs:github", "-j", video_url], stdout=f_log, check=True)
         
         # 2. log.py を実行して log2.json を生成（log.py側でファイル保存している前提）
         print("[LOG] ACTION [/json]: log.py を起動します。")
