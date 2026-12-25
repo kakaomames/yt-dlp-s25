@@ -5,13 +5,13 @@ import glob
 import uuid
 import shlex
 from flask import Flask, Blueprint, request, jsonify, send_file
-import json
 import urllib.request
 from datetime import datetime
 from pathlib import Path
 
 
 app = Flask(__name__)
+app.register_blueprint(asc_emcc_bp)
 
 
 asc_emcc_bp = Blueprint("asc_emcc", __name__)
