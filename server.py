@@ -42,67 +42,108 @@ def get_task_paths(task_id):
 
 
 
+import hashlib
+import json
 import os
+import re
+import shlex
+import subprocess
 from pathlib import Path
 from flask import Flask, jsonify, request, send_file
 
-
+app = Flask(__name__)
 
 BASE_DIR = Path(r"D:\user\file").resolve()
 UP_DIR = (BASE_DIR / "up").resolve()
 DL_DIR = (BASE_DIR / "dl").resolve()
+INDEX_FILE = (BASE_DIR / "up_index.json").resolve()
+EMCC_BIN = os.environ.get("EMCC_BIN", "emcc")
 
 UP_DIR.mkdir(parents=True, exist_ok=True)
 DL_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def safe_resolve(rel_or_subpath: str, allowed_roots: tuple[Path, ...]) -> Path | None:
-    normalized = rel_or_subpath.replace("\\", "/").lstrip("/")
-    candidate = (BASE_DIR / normalized).resolve()
+def load_index() -> dict:
+    if not INDEX_FILE.is_file():
+        return {}
+    try:
+        return json.loads(INDEX_FILE.read_text(encoding="utf-8"))
+    except Exception as e:
+        print(f"[LOG] WARN [index]: load failed -> {e}", flush=True)
+        return {}
 
-    if candidate == BASE_DIR or BASE_DIR not in candidate.parents:
-        print(f"[LOG] BLOCKED path traversal: {rel_or_subpath}", flush=True)
+
+def save_index(data: dict) -> None:
+    INDEX_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def resolve_inside_dir(raw_path: str, allowed_root: Path) -> Path | None:
+    cleaned = raw_path.strip().strip('"').strip("'")
+    if not cleaned:
         return None
-
-    if not any(candidate == root or root in candidate.parents for root in allowed_roots):
-        print(f"[LOG] BLOCKED outside allowed roots: {rel_or_subpath}", flush=True)
+    candidate = Path(cleaned)
+    if not candidate.is_absolute():
+        candidate = BASE_DIR / candidate
+    resolved = candidate.resolve()
+    root_resolved = allowed_root.resolve()
+    if resolved == root_resolved or root_resolved not in resolved.parents:
+        print(f"[LOG] BLOCKED [/dl]: outside {root_resolved} -> {resolved}", flush=True)
         return None
-
-    return candidate
+    return resolved
 
 
 @app.post("/up")
-def upload_file():
+def upload_hashed():
     if "file" not in request.files:
         return jsonify({"error": "file field is required"}), 400
 
     upload = request.files["file"]
-    filename = os.path.basename(upload.filename or "")
-    if not filename:
+    orig_name = os.path.basename(upload.filename or "")
+    if not orig_name:
         return jsonify({"error": "invalid filename"}), 400
 
-    target = safe_resolve(f"up/{filename}", (UP_DIR,))
-    if target is None:
+    raw_bytes = upload.read()
+    digest = hashlib.sha256(raw_bytes).hexdigest()
+
+    # 元の拡張子を小文字で保持（例: .c, .cpp, .rs）
+    ext = Path(orig_name).suffix.lower()
+    if ext and not re.fullmatch(r"\.[a-z0-9]{1,10}", ext):
+        ext = ""
+
+    stored_name = f"{digest}{ext}"
+    target = (UP_DIR / stored_name).resolve()
+    if UP_DIR not in target.parents:
         return jsonify({"error": "forbidden path"}), 403
 
-    upload.save(target)
-    rel_path = target.relative_to(BASE_DIR).as_posix()
-    print(f"[LOG] ACTION [/up]: saved -> {rel_path}", flush=True)
-    return jsonify({"ok": True, "path": rel_path, "full_path": str(target)}), 200
+    target.write_bytes(raw_bytes)
+
+    index = load_index()
+    prev_names = index.get(digest, {}).get("orig_names", [])
+    if orig_name not in prev_names:
+        prev_names.append(orig_name)
+
+    index[digest] = {
+        "orig_name": orig_name,
+        "orig_names": prev_names,
+        "stored_name": stored_name,
+        "ext": ext,
+    }
+    save_index(index)
+
+    print(f"[LOG] ACTION [/up]: {orig_name} -> {stored_name}", flush=True)
+    return jsonify({orig_name: digest}), 200
 
 
 @app.get("/dl")
 def download_file():
-    raw_path = request.args.get("path", "").strip()
-    if not raw_path:
-        return jsonify({"error": "path query is required"}), 400
-
-    target = safe_resolve(raw_path, (DL_DIR, UP_DIR))
+    raw_path = request.args.get("path", "")
+    target = resolve_inside_dir(raw_path, DL_DIR)
     if target is None:
-        return jsonify({"error": "forbidden path"}), 403
+        return jsonify({"error": "forbidden path", "path": raw_path}), 403
 
     if not target.is_file():
-        return jsonify({"error": "file not found", "path": raw_path}), 404
+        print(f"[LOG] MISS [/dl]: not found -> {target}", flush=True)
+        return jsonify({"error": "file not found", "path": str(target)}), 404
 
     print(f"[LOG] ACTION [/dl]: send -> {target}", flush=True)
     return send_file(target, as_attachment=True)
