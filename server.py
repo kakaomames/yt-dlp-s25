@@ -272,11 +272,21 @@ def run_emcc():
         extra_args.append(tok)
         i += 1
 
-    out_path = (DL_DIR / out_name).resolve()
-    if DL_DIR not in out_path.parents:
+    stem = Path(out_name).stem or "out"
+    bundle_name = f"{stem}_bundle"
+    out_dir = (DL_DIR / bundle_name).resolve()
+    if DL_DIR not in out_dir.parents and out_dir != DL_DIR:
         return jsonify({"error": "forbidden output path"}), 403
 
-    cmd = [EMCC_BIN, str(input_path), *extra_args, "-o", str(out_path)]
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    target_out = (out_dir / out_name).resolve()
+    if out_dir not in target_out.parents:
+        return jsonify({"error": "forbidden target output path"}), 403
+
+    cmd = [EMCC_BIN, str(input_path), *extra_args, "-o", str(target_out)]
     log_event(f"[LOG] ACTION [/emcc]: cmd={cmd}")
 
     try:
@@ -287,16 +297,34 @@ def run_emcc():
             return jsonify({
                 "error": "emcc failed",
                 "returncode": proc.returncode,
+                "stdout": proc.stdout,
                 "stderr": proc.stderr,
             }), 500
 
+        zip_base = (DL_DIR / bundle_name).resolve()
+        zip_path = Path(shutil.make_archive(str(zip_base), "zip", root_dir=str(out_dir)))
+        if DL_DIR not in zip_path.parents:
+            return jsonify({"error": "forbidden zip path"}), 403
+
+        zip_key = f"{bundle_name}.zip"
+        artifacts = sorted(p.relative_to(out_dir).as_posix() for p in out_dir.rglob("*") if p.is_file())
+        log_event(f"[LOG] SUCCESS [/emcc]: zipped -> {zip_path} files={artifacts}")
         return jsonify({
-            "result": out_name,
-            out_name: out_path.as_posix(),
+            "result": zip_key,
+            zip_key: zip_path.as_posix(),
+            "dir": out_dir.as_posix(),
+            "files": artifacts,
+            "stdout": proc.stdout,
+            "stderr": proc.stderr,
         }), 200
     except Exception as e:
         log_event(f"[LOG] ERROR [/emcc]: {str(e)}")
         return jsonify({"error": "emcc execution failed", "details": str(e)}), 500
+
+
+
+
+
 
 
 @app.route("/json", methods=["GET"])
