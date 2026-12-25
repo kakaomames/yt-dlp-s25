@@ -123,9 +123,9 @@ def get_video_json():
         print("[LOG] SUCCESS [/json]: 解析完了。log2.json を送信します。")
         with open("log2.json", "r", encoding="utf-8") as f:
             result_data = json.load(f)
-        subprocess.run(["git", "add", "./*.json"], check=True)
-        subprocess.run(["git", "commit", "-m", "Saved video config to log2.json via Termux on Galaxy S25 & Galaxy S25でTermux経由でlog2.jsonに保存されたビデオ情報のアップ"], check=True)
-        subprocess.run(["git", "push", "origin", "main", "--force"], check=True)
+        # subprocess.run(["git", "add", "./*.json"], check=True)
+        # subprocess.run(["git", "commit", "-m", "Saved video config to log2.json via Termux on Galaxy S25 & Galaxy S25でTermux経由でlog2.jsonに保存されたビデオ情報のアップ"], check=True)
+        # subprocess.run(["git", "push", "origin", "main", "--force"], check=True)
         
             
         return jsonify(result_data), 200
@@ -141,23 +141,23 @@ def get_video_json():
 def get_video_json_2():
     video_url = request.args.get('url')
     if not video_url:
-        print("[LOG] ERROR [/json]: URLが指定されていません。")
+        print("[LOG] ERROR [/json2]: URLが指定されていません。")
         return jsonify({"error": "URL is required"}), 400
         
-    print(f"[LOG] ACTION [/json]: 情報解析リクエストを受信。 URL: {video_url}")
+    print(f"[LOG] ACTION [/json2]: 情報解析リクエストを受信。 URL: {video_url}")
     command = ["yt-dlp", "-j", video_url, ">","log.txt"]
     cmd2 = ["python","log.py",">" ,"log2.txt"]
     
     try:
-        print("[LOG] ACTION [/json]: yt-dlp プロセスを起動します。")
+        print("[LOG] ACTION [/json2]: yt-dlp プロセスを起動します。")
         result = subprocess.run(command, capture_output=True, text=True, check=True)
         result2 = subprocess.run(cmd2, capture_output=True, text=True, check=True)
-        print("[LOG] SUCCESS [/json]: 解析完了。")
+        print("[LOG] SUCCESS [/json2]: 解析完了。")
         # 隊員の教えを厳守：バックスラッシュを使用した記号などはそのままにしてパース
         video_data = json.loads(result.stdout)
         return jsonify(video_data), 200
     except subprocess.CalledProcessError as e:
-        print(f"[LOG] ERROR [/json]: yt-dlp 実行失敗。詳細: {e.stderr}")
+        print(f"[LOG] ERROR [/json2]: yt-dlp 実行失敗。詳細: {e.stderr}")
         return jsonify({"error": "yt-dlp failed", "details": e.stderr}), 500
 
 
