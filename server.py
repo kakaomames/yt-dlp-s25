@@ -41,6 +41,77 @@ def get_task_paths(task_id):
 
 
 
+
+import os
+from pathlib import Path
+from flask import Flask, jsonify, request, send_file
+
+
+
+BASE_DIR = Path(r"D:\user\file").resolve()
+UP_DIR = (BASE_DIR / "up").resolve()
+DL_DIR = (BASE_DIR / "dl").resolve()
+
+UP_DIR.mkdir(parents=True, exist_ok=True)
+DL_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def safe_resolve(rel_or_subpath: str, allowed_roots: tuple[Path, ...]) -> Path | None:
+    normalized = rel_or_subpath.replace("\\", "/").lstrip("/")
+    candidate = (BASE_DIR / normalized).resolve()
+
+    if candidate == BASE_DIR or BASE_DIR not in candidate.parents:
+        print(f"[LOG] BLOCKED path traversal: {rel_or_subpath}", flush=True)
+        return None
+
+    if not any(candidate == root or root in candidate.parents for root in allowed_roots):
+        print(f"[LOG] BLOCKED outside allowed roots: {rel_or_subpath}", flush=True)
+        return None
+
+    return candidate
+
+
+@app.post("/up")
+def upload_file():
+    if "file" not in request.files:
+        return jsonify({"error": "file field is required"}), 400
+
+    upload = request.files["file"]
+    filename = os.path.basename(upload.filename or "")
+    if not filename:
+        return jsonify({"error": "invalid filename"}), 400
+
+    target = safe_resolve(f"up/{filename}", (UP_DIR,))
+    if target is None:
+        return jsonify({"error": "forbidden path"}), 403
+
+    upload.save(target)
+    rel_path = target.relative_to(BASE_DIR).as_posix()
+    print(f"[LOG] ACTION [/up]: saved -> {rel_path}", flush=True)
+    return jsonify({"ok": True, "path": rel_path, "full_path": str(target)}), 200
+
+
+@app.get("/dl")
+def download_file():
+    raw_path = request.args.get("path", "").strip()
+    if not raw_path:
+        return jsonify({"error": "path query is required"}), 400
+
+    target = safe_resolve(raw_path, (DL_DIR, UP_DIR))
+    if target is None:
+        return jsonify({"error": "forbidden path"}), 403
+
+    if not target.is_file():
+        return jsonify({"error": "file not found", "path": raw_path}), 404
+
+    print(f"[LOG] ACTION [/dl]: send -> {target}", flush=True)
+    return send_file(target, as_attachment=True)
+
+
+
+
+
+
 @asc_emcc_bp.route("/ASC", methods=["GET"])
 def run_asc():
     option = request.args.get("op")
