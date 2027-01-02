@@ -531,7 +531,13 @@ def obj_file():
 @app.post("/ask")
 def ask():
     data = request.get_json(force=True) or {}
-    prompt = data.get("prompt", "Say hello in one line.")
+    prompt = (
+        data.get("prompt")
+        or data.get("question")
+        or data.get("message")
+        or data.get("query")
+        or "Say hello in one line."
+    )
     model = data.get("model", "qwen2.5-coder:3b")
     payload = json.dumps({"model": model, "prompt": prompt, "stream": False}).encode("utf-8")
     req = urllib.request.Request(
